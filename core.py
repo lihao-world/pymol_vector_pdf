@@ -386,9 +386,8 @@ def _vectorize_png_via_worker(
     ``editable_text=True`` the worker also converts visible PyMOL labels into
     real PDF text objects (or leaves them for outline tracing on fallback).
     """
-    worker = Path(__file__).resolve().with_name("worker.py")
-    if not worker.is_file():
-        raise RuntimeError(f"Vector tracing worker is missing: {worker}")
+    require_complete_installation()
+    worker = plugin_package_dir() / "worker.py"
     request = {
         "png": str(png_path),
         "pdf": str(out_path),
@@ -622,6 +621,87 @@ def _pymol_cmd():
     return cmd
 
 
+# Files that must ship together for the isolated worker export to run. The
+# bundled VTracer binary is only required on Windows (other platforms may use
+# an externally installed ``vtracer`` package).
+_RUNTIME_FILES = (
+    "__init__.py",
+    "core.py",
+    "gui.py",
+    "labels.py",
+    "menu.py",
+    "pdf.py",
+    "quantize.py",
+    "tracer.py",
+    "worker.py",
+    "_version.py",
+    "_vendor/__init__.py",
+    "_vendor/vtracer/__init__.py",
+)
+
+
+def plugin_package_dir() -> Path:
+    """Return the directory that contains this plugin's modules.
+
+    Resolve through the imported package's ``__path__`` first so the worker
+    script is found regardless of the plugin folder name (GitHub archives
+    install as ``<repository>-<branch>``) or unusual module loaders. Fall back
+    to this file's directory only when no package metadata is available.
+    """
+    package_name = __package__ or ""
+    if package_name:
+        # __package__ is the plugin package itself, e.g. ``PyMOL-Vector-PDF-main``
+        # or PyMOL's nested plugin module name ``pmg_tk.startup.<folder>``.
+        module = sys.modules.get(package_name)
+        search_paths = getattr(module, "__path__", None)
+        if search_paths:
+            candidates = [Path(entry) for entry in search_paths]
+            for candidate in candidates:
+                if (candidate / "worker.py").is_file():
+                    return candidate
+            return candidates[0]
+    if "__file__" in globals():
+        return Path(__file__).resolve().parent
+    raise RuntimeError("Cannot determine the Vector PDF Exporter plugin directory")
+
+
+def missing_runtime_files(package_dir: str | Path | None = None) -> list[str]:
+    """Return plugin runtime files missing from an installation directory."""
+    directory = Path(package_dir) if package_dir is not None else plugin_package_dir()
+    required = list(_RUNTIME_FILES)
+    if sys.platform == "win32":
+        required.append("_vendor/vtracer/vtracer.pyd")
+    return [relative for relative in required if not (directory / relative).is_file()]
+
+
+def _installation_error(missing: list[str]) -> str:
+    package_dir = plugin_package_dir()
+    lines: list[str] = []
+    if "worker.py" in missing:
+        lines.append(f"Vector tracing worker is missing: {package_dir / 'worker.py'}")
+    lines.extend(
+        [
+            "Vector PDF Exporter installation is incomplete.",
+            f"Plugin folder: {package_dir}",
+            f"Missing file(s): {', '.join(missing)}",
+            "This usually happens when an older, partially copied or manually edited copy of "
+            "the plugin (for example an old 'pymol_vector_pdf' folder) is still installed.",
+            "To fix it: open PyMOL -> Plugin -> Plugin Manager, uninstall every existing "
+            "Vector PDF Exporter / pymol_vector_pdf entry, restart PyMOL, then install the "
+            "latest repository ZIP (Plugin Manager -> Install New Plugin -> Install from "
+            "local file) and restart PyMOL again.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def require_complete_installation() -> None:
+    """Raise an actionable error when files of this plugin are missing."""
+    missing = missing_runtime_files()
+    if missing:
+        raise RuntimeError(_installation_error(missing))
+
+
 def export_vector_pdf(
     filename: str | Path,
     *,
@@ -655,6 +735,7 @@ def export_vector_pdf(
     warning is returned.
     """
     started = time.perf_counter()
+    require_complete_installation()
     cmd = _pymol_cmd()
 
     if _is_auto_height(height):

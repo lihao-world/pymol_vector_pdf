@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pymol-vector-pdf"
-version = "1.6.0"
+version = "1.6.1"
 description = "PyMOL plugin that exports the current molecular view as a true vector PDF with no embedded raster images."
 readme = "README.md"
 requires-python = ">=3.9"

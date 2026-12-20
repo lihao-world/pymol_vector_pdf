@@ -67,13 +67,18 @@ def inject_pdf_into_menudata(
             if not isinstance(submenu, list):
                 continue
             found = True
-            exists = any(
-                isinstance(item, (list, tuple))
-                and len(item) >= 2
-                and item[0] == "command"
-                and _clean_label(item[1]) == PDF_MENU_LABEL
-                for item in submenu
-            )
+            exists = False
+            for index, item in enumerate(submenu):
+                if (
+                    isinstance(item, (list, tuple))
+                    and len(item) >= 2
+                    and item[0] == "command"
+                    and _clean_label(item[1]) == PDF_MENU_LABEL
+                ):
+                    exists = True
+                    # Rebind to the current plugin's callback so a leftover
+                    # entry from an older installed copy cannot open stale code.
+                    submenu[index] = ("command", PDF_MENU_LABEL, callback)
             if not exists:
                 submenu.append(("command", PDF_MENU_LABEL, callback))
     return found
@@ -90,25 +95,37 @@ def patch_menudata(callback: Callable[[], None] = open_pdf_export_dialog) -> boo
         return False
     original = gui_cls.get_menudata
     if getattr(original, "_pymol_vector_pdf_patched", False):
-        return True
+        if getattr(original, "_pymol_vector_pdf_rebindable", False):
+            # Same implementation loaded again (e.g. reinstall/reload): point
+            # the existing wrapper at the current callback.
+            original._pymol_vector_pdf_callback = callback  # type: ignore[attr-defined]
+            return True
+        # Wrapper installed by an older plugin version: wrap it once so the
+        # PDF... entry is rebound to this plugin's callback.
+    else:
+        original_callback = getattr(original, "_pymol_vector_pdf_callback", callback)
 
     def get_menudata(self, *args, **kwargs):
         data = original(self, *args, **kwargs)
         try:
-            inject_pdf_into_menudata(data, callback)
+            inject_pdf_into_menudata(data, get_menudata._pymol_vector_pdf_callback)
         except Exception:
             pass
         return data
 
     get_menudata._pymol_vector_pdf_patched = True  # type: ignore[attr-defined]
+    get_menudata._pymol_vector_pdf_rebindable = True  # type: ignore[attr-defined]
+    if getattr(original, "_pymol_vector_pdf_patched", False):
+        get_menudata._pymol_vector_pdf_callback = callback  # type: ignore[attr-defined]
+    else:
+        get_menudata._pymol_vector_pdf_callback = original_callback  # type: ignore[attr-defined]
     get_menudata.__name__ = "get_menudata"
     gui_cls.get_menudata = get_menudata
     return True
 
 
-def _tk_submenu_has_pdf(menu_bar: Any, path: str, label: str) -> bool:
-    """Return True if the live Tk submenu already contains ``label``."""
-    submenu = None
+def _find_tk_submenu(menu_bar: Any, path: str):
+    """Return the live Tk submenu for ``path`` when it can be inspected."""
     # Pmw.MenuBar names submenu components ``<path>-menu``; plain Tk wrappers
     # may expose the path itself, so try both spellings.
     for component_name in (f"{path}-menu", path):
@@ -117,32 +134,56 @@ def _tk_submenu_has_pdf(menu_bar: Any, path: str, label: str) -> bool:
         except Exception:
             candidate = None
         if candidate is not None and hasattr(candidate, "index"):
-            submenu = candidate
-            break
-    if submenu is None:
-        return False
+            return candidate
+    return None
+
+
+def _tk_pdf_entry_index(submenu: Any, label: str):
+    """Return the index of the ``label`` command in a Tk submenu, or None."""
     try:
         end = submenu.index("end")
         if end is None:
-            return False
+            return None
         for index in range(int(end) + 1):
             try:
                 if submenu.type(index) in ("command", "cascade", "checkbutton", "radiobutton"):
                     if _clean_label(submenu.entrycget(index, "label")) == label:
-                        return True
+                        return index
             except Exception:
                 continue
     except Exception:
+        return None
+    return None
+
+
+def _tk_submenu_has_pdf(menu_bar: Any, path: str, label: str) -> bool:
+    """Return True if the live Tk submenu already contains ``label``."""
+    submenu = _find_tk_submenu(menu_bar, path)
+    if submenu is None:
         return False
-    return False
+    return _tk_pdf_entry_index(submenu, label) is not None
 
 
 def add_to_tk_menu(
     menu_bar: Any, callback: Callable[[], None] = open_pdf_export_dialog
 ) -> bool:
-    """Append ``PDF...`` to the live Tk ``File/Export Image As`` submenu."""
-    if _tk_submenu_has_pdf(menu_bar, TK_EXPORT_IMAGE_PATH, PDF_MENU_LABEL):
-        return True
+    """Add or rebind ``PDF...`` in the live Tk ``File/Export Image As`` submenu."""
+    submenu = _find_tk_submenu(menu_bar, TK_EXPORT_IMAGE_PATH)
+    if submenu is not None:
+        existing = _tk_pdf_entry_index(submenu, PDF_MENU_LABEL)
+        if existing is not None:
+            # Rebind an entry left by an older loaded copy of the plugin.
+            try:
+                submenu.entryconfigure(existing, command=callback)
+                return True
+            except Exception:
+                pass
+            try:
+                submenu.delete(existing)
+            except Exception:
+                # Opaque test doubles / menus without mutation support: keep
+                # the existing entry rather than creating a duplicate label.
+                return True
     try:
         menu_bar.addmenuitem(
             TK_EXPORT_IMAGE_PATH,
@@ -181,19 +222,52 @@ def find_qt_export_image_menu(menu_bar: Any):
 def add_to_qt_menu(
     menu_bar: Any, callback: Callable[[], None] = open_pdf_export_dialog
 ) -> bool:
-    """Append ``PDF...`` to the live Qt ``File -> Export Image As`` submenu."""
+    """Add or rebind ``PDF...`` in the live Qt ``File -> Export Image As`` submenu."""
     export_menu = find_qt_export_image_menu(menu_bar)
     if export_menu is None:
-        return False
-    try:
-        for action in export_menu.actions():
-            if _clean_label(action.text()) == PDF_MENU_LABEL:
-                return True
-    except Exception:
         return False
 
     def trigger(_checked: bool = False) -> None:
         callback()
+
+    existing = None
+    try:
+        for action in export_menu.actions():
+            if _clean_label(action.text()) == PDF_MENU_LABEL:
+                existing = action
+                break
+    except Exception:
+        return False
+
+    if existing is not None:
+        # A menu entry left by an older loaded copy must call this plugin's
+        # callback, not the stale dialog/worker from the old installation.
+        disconnected = False
+        removed = False
+        try:
+            existing.triggered.disconnect()
+            disconnected = True
+        except Exception:
+            pass
+        try:
+            export_menu.removeAction(existing)
+            removed = True
+            try:
+                existing.deleteLater()
+            except Exception:
+                pass
+        except Exception:
+            pass
+        if disconnected and not removed:
+            try:
+                existing.triggered.connect(trigger)
+                return True
+            except Exception:
+                pass
+        if not disconnected and not removed:
+            # Opaque test doubles / toolkits without mutation support: keep
+            # the single existing entry instead of creating a duplicate.
+            return True
 
     try:
         # Works with PyQt5, PyQt6, PySide2 and PySide6.

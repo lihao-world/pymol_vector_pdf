@@ -30,7 +30,7 @@ PyMOL scene -> save temporary .pse session -> worker.py (headless PyMOL)
 
 ## Installation (PyMOL Plugin Manager)
 
-1. On the GitHub repository page click **Code -> Download ZIP** .
+1. On the GitHub repository page click **Code -> Download ZIP** and keep the downloaded ZIP as-is (for example `PyMOL-Vector-PDF-main.zip`); do not extract or rename it.
 2. In PyMOL open **Plugin -> Plugin Manager -> Install New Plugin -> Install from local file** and select that downloaded ZIP.
 3. Restart PyMOL. The menu **File -> Export Image As -> PDF...** and the `pdf` command are now available (alternative menu entry: **Plugin -> Vector PDF Exporter...**).
 
@@ -130,6 +130,11 @@ Open the window with **File -> Export Image As -> PDF...** (or **Plugin -> Vecto
 | **Close** | Closes the dialog without exporting. |
 
 Three recommended defaults are fixed in the window and shown as text only (no checkboxes): **background `auto`** (follow PyMOL's current background and opacity), **labels as real editable PDF text**, and **height follows the viewport aspect ratio when Width changes**. To override background, label text mode or height, use the command-line options `background=`, `editable_text=` or `height=` described above.
+
+## Troubleshooting
+
+- **"Vector tracing worker is missing" / "installation is incomplete"** - an old, partial or manually copied copy of this plugin (often a leftover `pymol_vector_pdf` folder) is still in PyMOL's startup directory. Open **Plugin -> Plugin Manager**, uninstall every existing Vector PDF Exporter entry, install the latest repository ZIP (`Code -> Download ZIP`), and restart PyMOL.
+- **Upgrading from an older download** - keep only one copy. If another installed copy is detected, this version disables it for the current session where possible and prints a message in the PyMOL console; `pdf` and **File -> Export Image As -> PDF...** use the active copy. Remove the duplicate entry in Plugin Manager for a clean setup.
 
 ## Notes and limitations
 

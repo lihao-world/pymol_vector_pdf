@@ -1,5 +1,5 @@
 # Name: Vector PDF Exporter
-# Version: 1.6.0
+# Version: 1.6.1
 # Description: Export the current PyMOL view as a true vector PDF with no embedded raster images.
 # Author: PyMOL Vector PDF contributors
 # License: MIT
@@ -15,6 +15,8 @@ contains no raster images.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from ._version import __version__
 from .core import (
     DEFAULT_BACKGROUND,
@@ -26,8 +28,10 @@ from .core import (
     DEFAULT_WIDTH,
     ExportResult,
     export_vector_pdf,
+    missing_runtime_files,
     normalize_background,
     parse_bool,
+    plugin_package_dir,
     png_dimensions,
     resolve_output_path,
     vectorize_png_to_pdf,
@@ -238,6 +242,124 @@ def vector_pdf_gui():
     launch_dialog()
 
 
+_PLUGIN_METADATA_MARKER = "# Name: Vector PDF Exporter"
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    match = None
+    import re
+
+    match = re.search(r"\d+(?:\.\d+)*", version or "")
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(0).split("."))
+
+
+def _directory_plugin_version(entry: Path, header: str) -> str:
+    import re
+
+    try:
+        version_text = (entry / "_version.py").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        version_text = ""
+    match = re.search(r"""__version__\s*=\s*["']([^"']+)["']""", version_text)
+    if match:
+        return match.group(1)
+    match = re.search(r"^#\s*Version:\s*(\S+)", header, re.MULTILINE)
+    return match.group(1) if match else ""
+
+
+def _find_conflicting_plugin_installations() -> list[str]:
+    """Return other PyMOL startup plugins that are also this exporter.
+
+    Users who upgraded from an older ZIP often still have the legacy
+    ``pymol_vector_pdf`` folder in PyMOL's startup directory. PyMOL loads every
+    plugin folder, so a stale copy could overwrite ``pdf``/menu callbacks with
+    an old or incomplete implementation (for example one without ``worker.py``).
+    A complete copy disables other copies for the current session (in memory
+    only; user files and preferences are never modified). An incomplete copy
+    never disables a complete or newer installation, so the healthy copy can
+    take over; a newer complete copy is left to load and win.
+    """
+    try:
+        if missing_runtime_files():
+            return []
+    except Exception:
+        return []
+    try:
+        from pymol import plugins as pymol_plugins  # type: ignore
+    except Exception:
+        return []
+    try:
+        plugin_dir = plugin_package_dir()
+        startup_paths = list(pymol_plugins.get_startup_path())
+        own_version = __version__
+    except Exception:
+        return []
+
+    conflicts: list[str] = []
+    seen: set[str] = set()
+    for base in startup_paths:
+        try:
+            base_path = Path(base)
+            if not base_path.is_dir():
+                continue
+            entries = list(base_path.iterdir())
+        except (OSError, TypeError, ValueError):
+            continue
+        for entry in entries:
+            name = entry.name
+            if name.startswith((".", "_")) or name in seen:
+                continue
+            try:
+                if not entry.is_dir() or entry.resolve() == plugin_dir:
+                    continue
+                init_file = entry / "__init__.py"
+                if not init_file.is_file():
+                    continue
+                with open(init_file, "r", encoding="utf-8", errors="replace") as handle:
+                    header = handle.read(1500)
+            except (OSError, ValueError):
+                continue
+            if _PLUGIN_METADATA_MARKER not in header:
+                continue
+            other_missing = missing_runtime_files(entry)
+            if not other_missing:
+                other_version = _directory_plugin_version(entry, header)
+                if _version_key(other_version) > _version_key(own_version):
+                    # Let a newer complete copy load later and take over.
+                    continue
+            seen.add(name)
+            conflicts.append(name)
+            # In-memory only: stop PyMOL from auto-loading this other copy
+            # later in the current startup sequence. Do not save preferences.
+            try:
+                pymol_plugins.autoload[name] = False
+            except Exception:
+                pass
+    return conflicts
+
+
+def _warn_about_installation_problems(conflicts: list[str]) -> None:
+    if conflicts:
+        names = ", ".join(repr(name) for name in conflicts)
+        print(
+            f" Vector PDF Exporter: found another installed copy ({names}); "
+            "it is disabled for this session. Uninstall the old Vector PDF Exporter "
+            "entry in Plugin Manager so only one copy remains, then restart PyMOL."
+        )
+    try:
+        missing = missing_runtime_files()
+    except Exception:
+        return
+    if missing:
+        print(
+            " Vector PDF Exporter: installation is incomplete (missing "
+            + ", ".join(missing)
+            + "). Reinstall the latest plugin ZIP in Plugin Manager and remove old copies."
+        )
+
+
 def _register_commands() -> None:
     try:
         from pymol import cmd  # type: ignore
@@ -320,4 +442,6 @@ def __init_plugin__(app=None):
     install_export_menu(pmgapp, menu_bar)
 
 
+_CONFLICTING_INSTALLATIONS = _find_conflicting_plugin_installations()
+_warn_about_installation_problems(_CONFLICTING_INSTALLATIONS)
 _register_commands()
