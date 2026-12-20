@@ -30,7 +30,7 @@ PyMOL scene -> save temporary .pse session -> worker.py (headless PyMOL)
 
 ## Installation (PyMOL Plugin Manager)
 
-1. On the GitHub repository page click **Code -> Download ZIP** and keep the downloaded ZIP as-is (for example `PyMOL-Vector-PDF-main.zip`); do not extract or rename it.
+1. On the GitHub repository page click **Code -> Download ZIP** .
 2. In PyMOL open **Plugin -> Plugin Manager -> Install New Plugin -> Install from local file** and select that downloaded ZIP.
 3. Restart PyMOL. The menu **File -> Export Image As -> PDF...** and the `pdf` command are now available (alternative menu entry: **Plugin -> Vector PDF Exporter...**).
 
